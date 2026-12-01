@@ -7,7 +7,8 @@ An experimental, **automatic** Windows GUI builder written in Rust (`egui`) that
 ---
 
 ## Credits & Upstream Project
-Full credit goes to **[linuxkid473](https://github.com/linuxkid473)** for creating and maintaining **[gbOS86 (`linuxkid473/gbos-x86`)](https://github.com/linuxkid473/gbos-x86)**, along with its custom kernel, patches, scripts, and release assets.
+* Full credit goes to **[linuxkid473](https://github.com/linuxkid473)** for creating and maintaining **[gbOS86 (`linuxkid473/gbos-x86`)](https://github.com/linuxkid473/gbos-x86)**, along with its custom kernel, patches, scripts, and release assets.
+* Inspired by the native Windows builder proposal and design ideas shared by **[SpaikMishaX](https://github.com/SpaikMishaX)** in **[Issue #82](https://github.com/linuxkid473/gbos-x86/issues/82)**.
 
 This repository provides a standalone native Windows utility (`gbos86-winbuilder.exe`) that automates the upstream image-building workflow directly on Windows.
 
