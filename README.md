@@ -24,11 +24,18 @@ This repository provides a standalone native Windows utility (`gbos86-winbuilder
 ---
 
 ## System Requirements
-### To Run the Prebuilt Executable
-- **OS:** Windows 10 or Windows 11 (64-bit)
-- **Free Disk Space:** At least **15–20 GB** of free space on the working drive
-- **Network:** Stable internet connection to download recovery and upstream release assets
-- **Target Hardware (for booting gbOS86):** 6th-generation Intel Core (Skylake) or newer x86_64 PC/laptop with **Secure Boot disabled** in BIOS/UEFI
+### To Run the Builder (`gbos86-winbuilder.exe`)
+* **OS:** Windows 10 or Windows 11 (64-bit)
+* **Free Disk Space:** 15–25 GB free on the build drive (for downloading recovery/release files and assembling the `.img`)
+* **Network:** Active internet connection to fetch `linuxkid473/gbos-x86` release assets and Google's public recovery archive
+* **Graphics:** Standard GPU driver supporting OpenGL 2.0+ (for the GUI window)
+* **Runtime (if missing on a fresh Windows install):** [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe)
+* **No Linux, WSL, or Docker required**
+
+### Target Hardware (To Boot the Built `.img`)
+* **CPU:** 64-bit Intel processor (6th Gen Skylake or newer recommended; experimental AMD support upstream)
+* **Storage:** USB flash drive (16 GB or larger) or target partition
+* **Firmware:** UEFI with **Secure Boot disabled**
 
 ### To Build from Source
 - Windows 10 or Windows 11 (64-bit)
