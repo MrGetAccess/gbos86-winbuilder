@@ -69,6 +69,8 @@ The compiled executable will be generated at:
 target\release\gbos86-winbuilder.exe
 ```
 
+(<img width="854" height="679" alt="image" src="https://github.com/user-attachments/assets/d13b9c2d-6993-4e87-a756-e47fc1599110" />)
+
 ---
 
 ## Project Structure
