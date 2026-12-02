@@ -55,6 +55,9 @@ This repository provides a standalone native Windows utility (`gbos86-winbuilder
 
 ---
 
+<img width="400" alt="image" src="https://github.com/user-attachments/assets/319470df-273b-488c-9a15-128071b1dc90" />       <img width="400" alt="image" src="https://github.com/user-attachments/assets/f2f9852a-b6f8-4d0b-b08e-edfd5b061855" />
+
+
 ## Build from Source
 Clone the repository and compile a release binary using Cargo:
 
