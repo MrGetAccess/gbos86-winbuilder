@@ -1,21 +1,21 @@
-# Rust build cache
+# Rust / Cargo build outputs
 /target/
+**/*.rs.bk
+*.pdb
 
-# Large OS disk images and archives
+# Local gbOS86 build caches and generated disk images
+/gbos86-cache/
+/img/
 *.img
-*.iso
 *.zip
-*.7z
-*.tar.*
+*.tar.xz
+*.deb
 super.img
+super.layout
 
-# Local runtime/cache folders and logs
-/cache/
-/out/
-*.log
-
-# Windows and IDE files
+# Windows & editor files
 Thumbs.db
 Desktop.ini
+.DS_Store
 .vscode/
 .idea/
