@@ -1,12 +1,14 @@
 [package]
 name = "gbos86-winbuilder"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Windows native builder for gbOS86 standard USB installer images"
+build = "build.rs"
 
 [dependencies]
 eframe = "0.29"
 egui = "0.29"
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 reqwest = { version = "0.12", features = ["blocking", "rustls-tls"] }
 sha2 = "0.10"
 hex = "0.4"
@@ -22,3 +24,6 @@ ar = "0.9"
 tar = "0.4"
 xz2 = "0.1"
 zstd = "0.13"
+
+[build-dependencies]
+winresource = "0.1"
