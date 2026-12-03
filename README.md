@@ -23,6 +23,26 @@ This repository provides a standalone native Windows utility (`gbos86-winbuilder
 - **Resumable Progress Tracking:** Displays live progress across download, extraction, and image-building stages inside the desktop window.
 
 ---
+## Games Tested After Patch Check
+
+The following ARM64 games were tested on **gbOS86** (Intel Core i3-1005G1, Intel UHD Graphics, 8 GB RAM) after applying the 3-byte `libhoudini` native bridge patch:
+
+| Game | Architecture | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| **Mobile Legends: Bang Bang** | ARM64 | Working |
+| **Asphalt** | ARM64 | Working | Runs smoothly with Intel UHD hardware acceleration; controls responsive. |
+| **Free Fire** | ARM64 | Working | Passes initial loading screen without crashing; playable frame rates. |
+
+### Verification Checklist
+* **Patch active at boot:** Confirmed `libhoudini` bind-mount applied cleanly in `hook.sh` logs.
+* **Native bridge translation:** ARM64-only libraries load and execute without hanging on splash screens.
+
+# Disclaimer: Varies based on hardware compatibilities.
+
+<img width="200" height="150" alt="Screenshot_20261202-184200" src="https://github.com/user-attachments/assets/5334999e-7590-4804-8a05-c098af7708e7" />
+<img width="200" height="150" alt="Screenshot_20261202-185248" src="https://github.com/user-attachments/assets/4ec10854-ac9c-4866-b7cf-2de09486b317" />
+<img width="200" height=150" alt="Screenshot_20261202-190452" src="https://github.com/user-attachments/assets/badce709-a86e-4c26-ab93-f819d0c01b2c" />
+<img width="200" height="150" alt="Screenshot_20261202-190604" src="https://github.com/user-attachments/assets/c3009b46-0322-42e0-b8a7-c693ac68c5b5" />
 
 ## System Requirements
 ### To Run the Builder (`gbos86-winbuilder.exe`)
