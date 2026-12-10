@@ -39,6 +39,7 @@ pub struct WinBuilderApp {
     pub current_step_num: usize,
     pub rx: Option<Receiver<BuildMsg>>,
     pub finished_image: Option<PathBuf>,
+    pub delete_cache_after_build: bool,
 }
 
 impl Default for WinBuilderApp {
@@ -52,6 +53,7 @@ impl Default for WinBuilderApp {
             current_step_num: 0,
             rx: None,
             finished_image: None,
+            delete_cache_after_build: false,
         }
     }
 }
@@ -66,6 +68,7 @@ impl WinBuilderApp {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         let out_dir = self.output_dir.clone();
+        let delete_cache = self.delete_cache_after_build;
 
         thread::spawn(move || {
             let run = || -> Result<PathBuf> {
@@ -310,7 +313,20 @@ impl WinBuilderApp {
                     &prog_tx,
                 )?;
 
-                // Step 7: Done
+                // Step 7: Optional cache cleanup & Done
+                if delete_cache {
+                    let _ = prog_tx.send(
+                        "[Step 7/7] Deleting gbos86-cache folder to free disk space...".into(),
+                    );
+                    if let Err(e) = fs::remove_dir_all(&cache_dir) {
+                        let _ = prog_tx.send(format!(
+                            "Warning: Could not completely remove gbos86-cache ({e}); you can delete it manually."
+                        ));
+                    } else {
+                        let _ = prog_tx.send("Cache folder deleted.".into());
+                    }
+                }
+
                 let _ = prog_tx.send("[Step 7/7] Finished! Image is ready to flash.".into());
                 Ok(final_img)
             };
