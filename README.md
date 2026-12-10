@@ -75,7 +75,7 @@ The following ARM64 games were tested on **gbOS86** (Intel Core i3-1005G1, Intel
 
 ---
 
-<img width="400" height="400" alt="image" src="https://github.com/user-attachments/assets/5d0edaa9-2cdf-4ccb-90d6-fc107553eb55" />
+<img width="400" height="600" alt="image" src="https://github.com/user-attachments/assets/5d0edaa9-2cdf-4ccb-90d6-fc107553eb55" />
 
 
 ## Build from Source
