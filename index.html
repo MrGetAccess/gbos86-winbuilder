@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>gbOS86 WinBuilder — Native Windows GUI Tool for Bootable gbOS86 USB Images</title>
+  <meta name="description" content="Build bootable gbOS86 USB images natively on Windows without Linux, WSL, or Docker. Includes custom overlay injection, Intel & AMD libhoudini fixes, and Wi-Fi firmware support." />
+  <meta name="keywords" content="gbOS86, gbos86-winbuilder, Android-x86, Windows USB builder, libhoudini, KernelSU, Rust" />
+  <style>
+    :root {
+      --bg: #f6f4fb;
+      --card: #ffffff;
+      --text: #1f1b2e;
+      --muted: #5c5670;
+      --accent: #6c47ff;
+      --accent-hover: #5632e6;
+      --border: #e5e0f2;
+      --badge-bg: #ebe5ff;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 40px 20px 64px;
+    }
+    header {
+      text-align: center;
+      padding: 36px 24px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      margin-bottom: 28px;
+    }
+    .badge {
+      display: inline-block;
+      background: var(--badge-bg);
+      color: var(--accent);
+      font-weight: 600;
+      font-size: 0.85rem;
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      font-size: 2rem;
+      margin-bottom: 12px;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      color: var(--muted);
+      font-size: 1.08rem;
+      max-width: 660px;
+      margin: 0 auto 24px;
+    }
+    .actions {
+      display: flex;
+      gap: 12px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-block;
+      padding: 12px 22px;
+      border-radius: 10px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: background 0.15s ease;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary {
+      background: #fff;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-secondary:hover { background: #f2eefb; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 18px;
+      margin-bottom: 28px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+    }
+    .card h2 {
+      font-size: 1.12rem;
+      margin-bottom: 8px;
+      color: var(--accent);
+    }
+    .card p, .card li {
+      color: var(--muted);
+      font-size: 0.96rem;
+    }
+    .steps {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 26px;
+      margin-bottom: 28px;
+    }
+    .steps h2 {
+      font-size: 1.3rem;
+      margin-bottom: 14px;
+    }
+    .steps ol {
+      padding-left: 20px;
+    }
+    .steps li {
+      margin-bottom: 10px;
+      color: var(--muted);
+    }
+    .steps strong { color: var(--text); }
+    code {
+      background: #f0ecf9;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 0.9em;
+      color: var(--text);
+    }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    footer a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <span class="badge">Open Source • Written in Rust</span>
+      <h1>gbOS86 WinBuilder</h1>
+      <p class="subtitle">
+        A lightweight native Windows GUI tool to build bootable <strong>gbOS86</strong> USB images—no Linux, WSL, or Docker required.
+      </p>
+      <div class="actions">
+        <a class="btn btn-primary" href="https://github.com/MrGetAccess/gbos86-winbuilder/releases">Download Latest Release</a>
+        <a class="btn btn-secondary" href="https://github.com/MrGetAccess/gbos86-winbuilder">View on GitHub</a>
+      </div>
+    </header>
+
+    <section class="grid">
+      <div class="card">
+        <h2>100% Native Windows</h2>
+        <p>Downloads upstream <code>gbos-x86</code>, ChromeOS recovery payloads, r7 kernel modules, firmware, SwiftShader, and KernelSU, then packs a GPT + FAT32 <code>.img</code> directly on Windows.</p>
+      </div>
+      <div class="card">
+        <h2>Custom <code>overlay/</code> Injection</h2>
+        <p>Drop custom patches or firmware into <code>overlay/</code> to overwrite upstream files automatically. Ships with a 7-byte patched <code>libhoudini.so</code> for Intel &amp; AMD gaming plus Intel Wi-Fi firmware.</p>
+      </div>
+      <div class="card">
+        <h2>Smart Cache &amp; Cleanup</h2>
+        <p>Reuses downloaded files in <code>gbos86-cache/</code> for fast rebuilds, with a built-in checkbox and cleanup button to reclaim disk space once your USB image is ready.</p>
+      </div>
+    </section>
+
+    <section class="steps">
+      <h2>Quick Start Guide</h2>
+      <ol>
+        <li><strong>Download:</strong> Grab the latest release ZIP from <a href="https://github.com/MrGetAccess/gbos86-winbuilder/releases">GitHub Releases</a> and extract it to a drive with 15–20 GB of free space.</li>
+        <li><strong>Build:</strong> Keep <code>gbos86-winbuilder.exe</code> and the <code>overlay/</code> folder together, launch the app, and click <strong>Continue</strong>.</li>
+        <li><strong>Flash &amp; Boot:</strong> Write the generated <code>gbOS86-YYYYMMDD.img</code> to a USB drive using <strong>Rufus</strong> or <strong>balenaEtcher</strong>, disable <strong>Secure Boot</strong> in BIOS, and boot.</li>
+      </ol>
+    </section>
+
+    <footer>
+      <p>
+        Built by <a href="https://github.com/MrGetAccess">MrGetAccess</a> • Credits to
+        <a href="https://github.com/linuxkid473/gbos-x86">linuxkid473</a>,
+        <a href="https://github.com/linuxkid473/gbos-x86/issues/82">RayTrunk</a>, and
+        <a href="https://github.com/SGNight/libnb">SGNight</a>.
+      </p>
+    </footer>
+  </div>
+</body>
+</html>
