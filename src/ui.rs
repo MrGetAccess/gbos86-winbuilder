@@ -973,6 +973,15 @@ fn render_main_content(
                             .size(12.0)
                             .color(INK_PRIMARY),
                     );
+                    ui.add_space(2.0);
+                    ui.checkbox(
+                        &mut app.delete_cache_after_build,
+                        RichText::new(
+                            "Delete gbos86-cache folder after build completes (frees ~15 GB, requires re-download next time)",
+                        )
+                        .size(12.0)
+                        .color(INK_PRIMARY),
+                    );
                 });
         }
 
@@ -1074,6 +1083,35 @@ fn render_main_content(
                 }
                 ui.add_space(14.0);
                 render_copy_log_button(app, ctx, prefs, ui);
+
+                let cache_dir = app.output_dir.join("gbos86-cache");
+                if cache_dir.exists() {
+                    ui.add_space(10.0);
+                    let del_btn = egui::Button::new(
+                        RichText::new("Delete cache (~15 GB)")
+                            .size(11.5)
+                            .strong()
+                            .color(ERR_FG),
+                    )
+                    .fill(ERR_BG)
+                    .stroke(Stroke::new(1.0_f32, ERR_BORDER))
+                    .rounding(Rounding::same(14.0));
+
+                    let del_resp = ui.add_sized([148.0, 26.0], del_btn);
+                    if del_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if del_resp.clicked() {
+                        match fs::remove_dir_all(&cache_dir) {
+                            Ok(_) => app
+                                .status_log
+                                .push("Deleted gbos86-cache folder.".into()),
+                            Err(e) => app
+                                .status_log
+                                .push(format!("Failed to delete gbos86-cache: {e}")),
+                        }
+                    }
+                }
             });
 
             ui.add_space(10.0);
