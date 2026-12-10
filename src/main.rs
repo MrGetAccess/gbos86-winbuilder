@@ -85,7 +85,7 @@ impl WinBuilderApp {
                 let dl_dir = cache_dir.join("dl");
                 fs::create_dir_all(&dl_dir)?;
 
-                // Step 1: Pull fresh upstream repo and apply custom overlay
+                // Step 1: Pull fresh upstream repo and stage base usb/ folder
                 let _ = prog_tx.send("[Step 1/7] Pulling latest gbOS86 repository from GitHub...".into());
                 let repo_root = find_or_download_repo(&client, &dl_dir, &cache_dir, &prog_tx)?;
                 let usb_stage = cache_dir.join("usb_stage");
@@ -93,7 +93,6 @@ impl WinBuilderApp {
                     let _ = fs::remove_dir_all(&usb_stage);
                 }
                 copy_dir_all(&repo_root.join("usb"), &usb_stage)?;
-                apply_custom_overlay(&usb_stage, &prog_tx)?;
 
                 // Read Google Recovery URL & SHA-256 from lapis/BUILD
                 let lapis_build = fs::read_to_string(repo_root.join("lapis").join("BUILD"))
@@ -234,7 +233,7 @@ impl WinBuilderApp {
                 };
                 let upd_apk = download_and_verify(&client, &upd_spec, &dl_dir, &prog_tx)?;
 
-                // Step 4: Unpack archives
+                // Step 4: Unpack archives and apply custom overlay on top
                 let _ = prog_tx.send("[Step 4/7] Unpacking modules, firmware, SwiftShader & busybox...".into());
                 unpack_tar_xz(&mods_tar, &usb_stage)?;
                 unpack_tar_xz(&fw_tar, &usb_stage)?;
@@ -258,6 +257,9 @@ impl WinBuilderApp {
                 fs::copy(&ksu_apk, ksu_dir.join("manager.apk"))?;
                 fs::copy(&ksud_bin, ksu_dir.join("ksud"))?;
                 fs::copy(&upd_apk, usb_stage.join("gbos86-updater.apk"))?;
+
+                // Recursively copy/overwrite all custom overlay files after upstream payloads unpack
+                apply_custom_overlay(&usb_stage, &prog_tx)?;
 
                 let busybox_bin = cache_dir.join("busybox");
                 extract_busybox_from_deb(&busybox_deb, &busybox_bin)?;
@@ -349,64 +351,89 @@ pub fn check_overlay_status() -> (bool, String) {
     let Some(overlay) = find_overlay_dir() else {
         return (false, "overlay/ folder not found".into());
     };
-    let ucode_rel = Path::new("firmware").join("iwlwifi-Qu-c0-jf-b0-77.ucode");
-    let has_houdini = overlay.join("patched").join("libhoudini.so").is_file();
-    let has_hook = overlay.join("hook.sh").is_file();
-    let has_ucode = overlay.join(&ucode_rel).is_file();
 
-    if has_houdini && has_hook && has_ucode {
-        (
-            true,
-            "Overlay Ready: libhoudini.so + hook.sh + firmware/iwlwifi ucode".into(),
-        )
-    } else {
-        let mut missing = Vec::new();
-        if !has_houdini {
-            missing.push("patched/libhoudini.so");
-        }
-        if !has_hook {
-            missing.push("hook.sh");
-        }
-        if !has_ucode {
-            missing.push("firmware/iwlwifi-Qu-c0-jf-b0-77.ucode");
-        }
-        (false, format!("Missing in overlay/: {}", missing.join(", ")))
+    let file_count = count_files_recursive(&overlay);
+    if file_count == 0 {
+        return (false, "overlay/ folder is empty".into());
     }
+
+    (
+        true,
+        format!("Overlay Ready ({} file(s) staged)", file_count),
+    )
+}
+
+fn count_files_recursive(dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            count += count_files_recursive(&path);
+        } else if path.is_file() {
+            count += 1;
+        }
+    }
+    count
 }
 
 fn apply_custom_overlay(usb_stage: &Path, prog_tx: &mpsc::Sender<String>) -> Result<()> {
-    let overlay = find_overlay_dir().context(
-        "Missing 'overlay' folder (expected overlay/patched/libhoudini.so, overlay/hook.sh, and overlay/firmware/iwlwifi-Qu-c0-jf-b0-77.ucode)",
-    )?;
+    let overlay = find_overlay_dir().context("Missing 'overlay' folder")?;
+    let mut copied_files = Vec::new();
+    copy_overlay_recursive(&overlay, &overlay, usb_stage, &mut copied_files)?;
 
-    let src_houdini = overlay.join("patched").join("libhoudini.so");
-    if !src_houdini.is_file() {
-        bail!("Missing {}", src_houdini.display());
+    if copied_files.is_empty() {
+        bail!("No files found inside {}", overlay.display());
     }
-    let dst_patched_dir = usb_stage.join("patched");
-    fs::create_dir_all(&dst_patched_dir)?;
-    fs::copy(&src_houdini, dst_patched_dir.join("libhoudini.so"))?;
 
-    let src_hook = overlay.join("hook.sh");
-    if !src_hook.is_file() {
-        bail!("Missing {}", src_hook.display());
+    let _ = prog_tx.send(format!(
+        "Applied custom overlay ({} file(s)): {}",
+        copied_files.len(),
+        copied_files.join(", ")
+    ));
+    Ok(())
+}
+
+fn copy_overlay_recursive(
+    base_overlay: &Path,
+    current_dir: &Path,
+    usb_stage: &Path,
+    copied_files: &mut Vec<String>,
+) -> Result<()> {
+    for entry in fs::read_dir(current_dir)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let rel_path = src_path
+            .strip_prefix(base_overlay)
+            .context("Failed to compute relative overlay path")?;
+        let dst_path = usb_stage.join(rel_path);
+
+        if src_path.is_dir() {
+            fs::create_dir_all(&dst_path)?;
+            copy_overlay_recursive(base_overlay, &src_path, usb_stage, copied_files)?;
+        } else if src_path.is_file() {
+            if let Some(parent) = dst_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+
+            let is_shell_script = src_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("sh"))
+                .unwrap_or(false);
+
+            if is_shell_script {
+                let text = fs::read_to_string(&src_path)?.replace("\r\n", "\n");
+                fs::write(&dst_path, text)?;
+            } else {
+                fs::copy(&src_path, &dst_path)?;
+            }
+
+            copied_files.push(rel_path.to_string_lossy().replace('\\', "/"));
+        }
     }
-    let hook_text = fs::read_to_string(&src_hook)?.replace("\r\n", "\n");
-    fs::write(usb_stage.join("hook.sh"), hook_text)?;
-
-    let ucode_name = "iwlwifi-Qu-c0-jf-b0-77.ucode";
-    let src_ucode = overlay.join("firmware").join(ucode_name);
-    if !src_ucode.is_file() {
-        bail!("Missing {}", src_ucode.display());
-    }
-    let dst_firmware_dir = usb_stage.join("firmware");
-    fs::create_dir_all(&dst_firmware_dir)?;
-    fs::copy(&src_ucode, dst_firmware_dir.join(ucode_name))?;
-
-    let _ = prog_tx.send(
-        "Applied custom overlay: patched/libhoudini.so, hook.sh & firmware/iwlwifi-Qu-c0-jf-b0-77.ucode"
-            .into(),
-    );
     Ok(())
 }
 
