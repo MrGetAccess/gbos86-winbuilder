@@ -3,48 +3,42 @@
 mod downloader;
 mod extractor;
 mod image;
+mod ui;
 
 use anyhow::{bail, Context, Result};
 use chrono::Local;
 use downloader::{download_and_verify, DownloadSpec};
-use eframe::egui::{self, Color32, FontId, RichText, Rounding, Stroke, Vec2};
 use reqwest::blocking::Client;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::Instant;
 use zip::ZipArchive;
 
 #[derive(PartialEq)]
-enum Step {
+pub enum Step {
     Confirm,
     Building,
     Done,
     Error(String),
 }
 
-struct WinBuilderApp {
-    step: Step,
-    output_dir: PathBuf,
-    status_log: Vec<String>,
-    current_status: String,
-    current_step_num: usize,
-    sub_progress: f32,
-    build_started_at: Option<Instant>,
-    build_duration_secs: u64,
-    copied_feedback_until: Option<Instant>,
-    rx: Option<Receiver<BuildMsg>>,
-    finished_image: Option<PathBuf>,
-}
-
-enum BuildMsg {
+pub enum BuildMsg {
     Progress(String),
     Completed(PathBuf),
     Failed(String),
+}
+
+pub struct WinBuilderApp {
+    pub step: Step,
+    pub output_dir: PathBuf,
+    pub status_log: Vec<String>,
+    pub current_status: String,
+    pub current_step_num: usize,
+    pub rx: Option<Receiver<BuildMsg>>,
+    pub finished_image: Option<PathBuf>,
 }
 
 impl Default for WinBuilderApp {
@@ -56,10 +50,6 @@ impl Default for WinBuilderApp {
             status_log: Vec::new(),
             current_status: "Ready to build.".into(),
             current_step_num: 0,
-            sub_progress: 0.0,
-            build_started_at: None,
-            build_duration_secs: 0,
-            copied_feedback_until: None,
             rx: None,
             finished_image: None,
         }
@@ -67,14 +57,11 @@ impl Default for WinBuilderApp {
 }
 
 impl WinBuilderApp {
-    fn start_build(&mut self) {
+    pub fn start_build(&mut self) {
         self.step = Step::Building;
         self.status_log.clear();
         self.current_status = "Initializing build environment...".into();
         self.current_step_num = 1;
-        self.sub_progress = 0.0;
-        self.build_started_at = Some(Instant::now());
-        self.build_duration_secs = 0;
 
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
@@ -91,18 +78,22 @@ impl WinBuilderApp {
                 });
 
                 let client = Client::builder()
-                    .user_agent("gbos86-winbuilder/0.1.1")
+                    .user_agent("gbos86-winbuilder/0.1")
                     .build()?;
 
                 let cache_dir = out_dir.join("gbos86-cache");
                 let dl_dir = cache_dir.join("dl");
                 fs::create_dir_all(&dl_dir)?;
 
-                // Step 1: Repo files from MrGetAccess/gbos-x86_fork
-                let _ = prog_tx.send("[Step 1/7] Syncing gbOS86 repository files...".into());
+                // Step 1: Pull fresh upstream repo and apply custom overlay
+                let _ = prog_tx.send("[Step 1/7] Pulling latest gbOS86 repository from GitHub...".into());
                 let repo_root = find_or_download_repo(&client, &dl_dir, &cache_dir, &prog_tx)?;
                 let usb_stage = cache_dir.join("usb_stage");
+                if usb_stage.exists() {
+                    let _ = fs::remove_dir_all(&usb_stage);
+                }
                 copy_dir_all(&repo_root.join("usb"), &usb_stage)?;
+                apply_custom_overlay(&usb_stage, &prog_tx)?;
 
                 // Read Google Recovery URL & SHA-256 from lapis/BUILD
                 let lapis_build = fs::read_to_string(repo_root.join("lapis").join("BUILD"))
@@ -124,8 +115,8 @@ impl WinBuilderApp {
                     "REL",
                     "MODS",
                     "MODS_SHA",
-                    "https://github.com/linuxkid473/gbos-x86/releases/download/v40/gbos86-modules-6.18.21-gbos-whl-r5.tar.xz",
-                    "67b1b97f64efc2017df685357adc1299e96b047963e3a22a3c20bd87f002db46",
+                    "https://github.com/linuxkid473/gbos-x86/releases/download/v43/gbos86-modules-6.18.21-gbos-whl-r7.tar.xz",
+                    "4da2ab0299d308fcef6e4ec899c6b4c27fd15612ac32b3253ac118b9a673f054",
                 );
 
                 let (fw_url, fw_sha) = resolve_sh_asset(
@@ -164,8 +155,17 @@ impl WinBuilderApp {
                     "5324a1e8f2f3c74dc69624c4cd973fb9bc1d5da3614a2f2e694583f73bd13cbd",
                 );
 
-                // Step 2: Google Recovery Image (lapis)
-                let _ = prog_tx.send("[Step 2/7] Checking Google Recovery Image (lapis, 7.7 GB)...".into());
+                let (upd_url, upd_sha) = resolve_sh_asset(
+                    &vars,
+                    "REL_UPD",
+                    "UPD",
+                    "UPD_SHA",
+                    "https://github.com/linuxkid473/gbos-x86/releases/download/updater-r1/gbos86-updater-2.0.apk",
+                    "8c5b37d921031300b92648671ca81f43eddb7a67fb395fc2c37ffc7ec235ecd8",
+                );
+
+                // Step 2: Google Recovery Image
+                let _ = prog_tx.send("[Step 2/7] Checking Google Recovery Image (7.7 GB)...".into());
                 let google_spec = DownloadSpec {
                     name: "Google Recovery Image (7.7 GB)",
                     url: Box::leak(google_url.into_boxed_str()),
@@ -226,10 +226,16 @@ impl WinBuilderApp {
                 };
                 let ksud_bin = download_and_verify(&client, &ksud_spec, &dl_dir, &prog_tx)?;
 
-                // Step 4: Unpack archives + stage optional custom Wi-Fi firmware
-                let _ = prog_tx.send(
-                    "[Step 4/7] Unpacking modules, firmware, SwiftShader & KernelSU...".into(),
-                );
+                let upd_spec = DownloadSpec {
+                    name: "gbOS86 Updater APK",
+                    url: Box::leak(upd_url.into_boxed_str()),
+                    expected_sha256: Box::leak(upd_sha.into_boxed_str()),
+                    filename: "gbos86-updater.apk",
+                };
+                let upd_apk = download_and_verify(&client, &upd_spec, &dl_dir, &prog_tx)?;
+
+                // Step 4: Unpack archives
+                let _ = prog_tx.send("[Step 4/7] Unpacking modules, firmware, SwiftShader & busybox...".into());
                 unpack_tar_xz(&mods_tar, &usb_stage)?;
                 unpack_tar_xz(&fw_tar, &usb_stage)?;
                 unpack_tar_xz(&swr_tar, &usb_stage)?;
@@ -251,13 +257,12 @@ impl WinBuilderApp {
                 fs::create_dir_all(&ksu_dir)?;
                 fs::copy(&ksu_apk, ksu_dir.join("manager.apk"))?;
                 fs::copy(&ksud_bin, ksu_dir.join("ksud"))?;
+                fs::copy(&upd_apk, usb_stage.join("gbos86-updater.apk"))?;
 
                 let busybox_bin = cache_dir.join("busybox");
                 extract_busybox_from_deb(&busybox_deb, &busybox_bin)?;
 
-                stage_wifi_firmware(&out_dir, &cache_dir, &repo_root, &usb_stage, &prog_tx)?;
-
-                // Step 5: Stream 6 partitions into super.img and generate super.layout (cached on re-runs)
+                // Step 5: Stream 6 partitions into super.img and generate super.layout
                 let super_path = cache_dir.join("super.img");
                 let layout_path = cache_dir.join("super.layout");
                 let super_valid = super_path.exists()
@@ -320,78 +325,88 @@ impl WinBuilderApp {
     }
 }
 
-fn copy_if_changed(src: &Path, dst: &Path) -> io::Result<bool> {
-    let src_meta = fs::metadata(src)?;
-    if !src_meta.is_file() {
-        return Ok(false);
-    }
-    if let Ok(dst_meta) = fs::metadata(dst) {
-        if dst_meta.is_file()
-            && dst_meta.len() == src_meta.len()
-            && dst_meta.modified().ok() == src_meta.modified().ok()
-        {
-            return Ok(false);
+pub fn find_overlay_dir() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors().skip(1) {
+            let cand = ancestor.join("overlay");
+            if cand.is_dir() {
+                return Some(cand);
+            }
         }
     }
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::copy(src, dst)?;
-    Ok(true)
-}
-
-fn sync_dir_if_changed(src_dir: &Path, dst_dir: &Path) -> io::Result<usize> {
-    if !src_dir.is_dir() {
-        return Ok(0);
-    }
-    let mut count = 0;
-    for entry in fs::read_dir(src_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let target = dst_dir.join(entry.file_name());
-        if path.is_dir() {
-            count += sync_dir_if_changed(&path, &target)?;
-        } else if path.is_file() && copy_if_changed(&path, &target)? {
-            count += 1;
+    if let Ok(cwd) = std::env::current_dir() {
+        for ancestor in cwd.ancestors() {
+            let cand = ancestor.join("overlay");
+            if cand.is_dir() {
+                return Some(cand);
+            }
         }
     }
-    Ok(count)
+    None
 }
 
-fn find_first_existing_dir(candidates: &[PathBuf]) -> Option<PathBuf> {
-    candidates.iter().find(|p| p.is_dir()).cloned()
+pub fn check_overlay_status() -> (bool, String) {
+    let Some(overlay) = find_overlay_dir() else {
+        return (false, "overlay/ folder not found".into());
+    };
+    let ucode_rel = Path::new("firmware").join("iwlwifi-Qu-c0-jf-b0-77.ucode");
+    let has_houdini = overlay.join("patched").join("libhoudini.so").is_file();
+    let has_hook = overlay.join("hook.sh").is_file();
+    let has_ucode = overlay.join(&ucode_rel).is_file();
+
+    if has_houdini && has_hook && has_ucode {
+        (
+            true,
+            "Overlay Ready: libhoudini.so + hook.sh + firmware/iwlwifi ucode".into(),
+        )
+    } else {
+        let mut missing = Vec::new();
+        if !has_houdini {
+            missing.push("patched/libhoudini.so");
+        }
+        if !has_hook {
+            missing.push("hook.sh");
+        }
+        if !has_ucode {
+            missing.push("firmware/iwlwifi-Qu-c0-jf-b0-77.ucode");
+        }
+        (false, format!("Missing in overlay/: {}", missing.join(", ")))
+    }
 }
 
-fn stage_wifi_firmware(
-    out_dir: &Path,
-    cache_dir: &Path,
-    repo_root: &Path,
-    usb_stage: &Path,
-    prog_tx: &mpsc::Sender<String>,
-) -> Result<()> {
-    let mut wifi_candidates = Vec::new();
-    if let Ok(env_wifi) = std::env::var("WIFI_FW_DIR") {
-        wifi_candidates.push(PathBuf::from(env_wifi));
-    }
-    wifi_candidates.extend([
-        out_dir.join("wifi_firmware"),
-        out_dir.join("wifi"),
-        cache_dir.join("wifi_firmware"),
-        repo_root.join("wifi_firmware"),
-        repo_root.join("wifi"),
-    ]);
+fn apply_custom_overlay(usb_stage: &Path, prog_tx: &mpsc::Sender<String>) -> Result<()> {
+    let overlay = find_overlay_dir().context(
+        "Missing 'overlay' folder (expected overlay/patched/libhoudini.so, overlay/hook.sh, and overlay/firmware/iwlwifi-Qu-c0-jf-b0-77.ucode)",
+    )?;
 
-    if let Some(wifi_dir) = find_first_existing_dir(&wifi_candidates) {
-        let fw_dest = usb_stage.join("firmware").join("iwlwifi");
-        let copied = sync_dir_if_changed(&wifi_dir, &fw_dest)?;
-        let _ = prog_tx.send(format!(
-            "[Wi-Fi] Staged {} file(s) from {} -> {}",
-            copied,
-            wifi_dir.display(),
-            fw_dest.display()
-        ));
+    let src_houdini = overlay.join("patched").join("libhoudini.so");
+    if !src_houdini.is_file() {
+        bail!("Missing {}", src_houdini.display());
     }
+    let dst_patched_dir = usb_stage.join("patched");
+    fs::create_dir_all(&dst_patched_dir)?;
+    fs::copy(&src_houdini, dst_patched_dir.join("libhoudini.so"))?;
 
+    let src_hook = overlay.join("hook.sh");
+    if !src_hook.is_file() {
+        bail!("Missing {}", src_hook.display());
+    }
+    let hook_text = fs::read_to_string(&src_hook)?.replace("\r\n", "\n");
+    fs::write(usb_stage.join("hook.sh"), hook_text)?;
+
+    let ucode_name = "iwlwifi-Qu-c0-jf-b0-77.ucode";
+    let src_ucode = overlay.join("firmware").join(ucode_name);
+    if !src_ucode.is_file() {
+        bail!("Missing {}", src_ucode.display());
+    }
+    let dst_firmware_dir = usb_stage.join("firmware");
+    fs::create_dir_all(&dst_firmware_dir)?;
+    fs::copy(&src_ucode, dst_firmware_dir.join(ucode_name))?;
+
+    let _ = prog_tx.send(
+        "Applied custom overlay: patched/libhoudini.so, hook.sh & firmware/iwlwifi-Qu-c0-jf-b0-77.ucode"
+            .into(),
+    );
     Ok(())
 }
 
@@ -483,23 +498,19 @@ fn find_or_download_repo(
     cache_dir: &Path,
     prog_tx: &mpsc::Sender<String>,
 ) -> Result<PathBuf> {
-    if let Ok(cwd) = std::env::current_dir() {
-        for candidate in [cwd.as_path(), cwd.parent().unwrap_or(&cwd)] {
-            if candidate.join("lapis").join("BUILD").exists() && candidate.join("usb").exists() {
-                let _ = prog_tx.send(format!("Using local repository at {}", candidate.display()));
-                return Ok(candidate.to_path_buf());
-            }
-        }
+    let zip_cache = dl_dir.join("gbos-x86-main.zip");
+    if zip_cache.exists() {
+        let _ = fs::remove_file(&zip_cache);
     }
 
     let repo_spec = DownloadSpec {
-        name: "gbOS86 Repository Archive",
-        url: "https://github.com/MrGetAccess/gbos-x86_fork/archive/refs/heads/main.zip",
+        name: "Upstream gbOS86 (linuxkid473/gbos-x86)",
+        url: "https://github.com/linuxkid473/gbos-x86/archive/refs/heads/main.zip",
         expected_sha256: "",
-        filename: "gbos-x86_fork-main.zip",
+        filename: "gbos-x86-main.zip",
     };
     let repo_zip = download_and_verify(client, &repo_spec, dl_dir, prog_tx)?;
-    let _ = prog_tx.send("Extracting repository files...".into());
+    let _ = prog_tx.send("Extracting upstream repository files...".into());
     unpack_zip(&repo_zip, cache_dir)
 }
 
@@ -624,915 +635,6 @@ fn extract_busybox_from_deb(deb_path: &Path, out_bin: &Path) -> Result<()> {
     bail!("Could not find bin/busybox inside busybox-static .deb")
 }
 
-// ============================================================================
-// UI Helpers
-// ============================================================================
-
-fn format_duration(secs: u64) -> String {
-    let m = secs / 60;
-    let s = secs % 60;
-    if m > 0 {
-        format!("{:02}m {:02}s", m, s)
-    } else {
-        format!("{:02}s", s)
-    }
-}
-
-fn extract_pct_from_progress(text: &str) -> Option<f32> {
-    let pct_idx = text.find('%')?;
-    let prefix = &text[..pct_idx];
-    let digits: String = prefix
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_digit())
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    digits.parse::<f32>().ok().map(|p| (p / 100.0).clamp(0.0, 1.0))
-}
-
-fn free_space_gb(path: &Path) -> Option<f64> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        extern "system" {
-            fn GetDiskFreeSpaceExW(
-                lpDirectoryName: *const u16,
-                lpFreeBytesAvailableToCaller: *mut u64,
-                lpTotalNumberOfBytes: *mut u64,
-                lpTotalNumberOfFreeBytes: *mut u64,
-            ) -> i32;
-        }
-        let mut check_path = path.to_path_buf();
-        while !check_path.exists() {
-            if !check_path.pop() {
-                break;
-            }
-        }
-        let wide: Vec<u16> = check_path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut free_avail: u64 = 0;
-        let mut total_bytes: u64 = 0;
-        let mut total_free: u64 = 0;
-        let ok = unsafe {
-            GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut free_avail,
-                &mut total_bytes,
-                &mut total_free,
-            )
-        };
-        if ok != 0 {
-            return Some(free_avail as f64 / 1_073_741_824.0);
-        }
-    }
-    None
-}
-
-fn open_in_explorer(path: &Path) {
-    #[cfg(windows)]
-    {
-        if path.is_file() {
-            let _ = Command::new("explorer")
-                .arg(format!("/select,{}", path.display()))
-                .spawn();
-        } else if let Some(parent) = path.parent() {
-            let _ = Command::new("explorer").arg(parent).spawn();
-        }
-    }
-}
-
-fn pill_badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
-    egui::Frame::none()
-        .fill(bg)
-        .rounding(Rounding::same(99.0))
-        .inner_margin(Vec2::new(10.0, 3.0))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(text)
-                    .font(FontId::proportional(11.0))
-                    .strong()
-                    .color(fg),
-            );
-        });
-}
-
-fn step_card(ui: &mut egui::Ui, num: &str, title: &str, desc: &str, tag: &str, tag_color: Color32) {
-    egui::Frame::none()
-        .fill(Color32::from_rgb(18, 22, 33))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(36, 44, 62)))
-        .rounding(Rounding::same(8.0))
-        .inner_margin(Vec2::new(12.0, 9.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                egui::Frame::none()
-                    .fill(Color32::from_rgb(30, 58, 138))
-                    .rounding(Rounding::same(6.0))
-                    .inner_margin(Vec2::new(8.0, 4.0))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(num)
-                                .font(FontId::proportional(11.5))
-                                .strong()
-                                .color(Color32::from_rgb(191, 219, 254)),
-                        );
-                    });
-                ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(title)
-                                .font(FontId::proportional(13.0))
-                                .strong()
-                                .color(Color32::from_rgb(241, 245, 249)),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(tag)
-                                    .font(FontId::proportional(10.5))
-                                    .strong()
-                                    .color(tag_color),
-                            );
-                        });
-                    });
-                    ui.label(
-                        RichText::new(desc)
-                            .font(FontId::proportional(11.5))
-                            .color(Color32::from_rgb(148, 163, 184)),
-                    );
-                });
-            });
-        });
-}
-
-fn draw_stage_list(ui: &mut egui::Ui, current: usize) {
-    let stages = [
-        ("Repo", "Sync fork & scripts"),
-        ("Recovery", "Google lapis zip"),
-        ("Payloads", "Modules & KernelSU"),
-        ("Unpack", "Stage drivers & apps"),
-        ("Super", "Pack dynamic image"),
-        ("Disk", "Write GPT + FAT32"),
-        ("Done", "Ready to flash"),
-    ];
-
-    ui.vertical(|ui| {
-        for (idx, (name, subtitle)) in stages.iter().enumerate() {
-            let stage_num = idx + 1;
-            let (bg, border, title_col, sub_col, state_tag) = if stage_num < current {
-                (
-                    Color32::from_rgb(6, 78, 59),
-                    Color32::from_rgb(16, 185, 129),
-                    Color32::from_rgb(209, 250, 229),
-                    Color32::from_rgb(110, 231, 183),
-                    "DONE",
-                )
-            } else if stage_num == current {
-                (
-                    Color32::from_rgb(30, 58, 138),
-                    Color32::from_rgb(59, 130, 246),
-                    Color32::WHITE,
-                    Color32::from_rgb(191, 219, 254),
-                    "ACTIVE",
-                )
-            } else {
-                (
-                    Color32::from_rgb(18, 22, 33),
-                    Color32::from_rgb(36, 44, 62),
-                    Color32::from_rgb(148, 163, 184),
-                    Color32::from_rgb(100, 116, 139),
-                    "",
-                )
-            };
-
-            egui::Frame::none()
-                .fill(bg)
-                .stroke(Stroke::new(1.0_f32, border))
-                .rounding(Rounding::same(8.0))
-                .inner_margin(Vec2::new(10.0, 6.0))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(*name)
-                                    .font(FontId::proportional(12.5))
-                                    .strong()
-                                    .color(title_col),
-                            );
-                            ui.label(
-                                RichText::new(*subtitle)
-                                    .font(FontId::proportional(10.5))
-                                    .color(sub_col),
-                            );
-                        });
-                        if !state_tag.is_empty() {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(state_tag)
-                                            .font(FontId::proportional(9.5))
-                                            .strong()
-                                            .color(sub_col),
-                                    );
-                                },
-                            );
-                        }
-                    });
-                });
-            ui.add_space(5.0);
-        }
-    });
-}
-
-fn load_app_icon() -> Option<egui::IconData> {
-    let bytes = include_bytes!("../icon.ico");
-    let img = ::image::load_from_memory(bytes).ok()?.into_rgba8();
-    let (width, height) = img.dimensions();
-    Some(egui::IconData {
-        rgba: img.into_raw(),
-        width,
-        height,
-    })
-}
-
-impl eframe::App for WinBuilderApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if let Some(rx) = &self.rx {
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    BuildMsg::Progress(text) => {
-                        if let Some(rest) = text.strip_prefix("[Step ") {
-                            if let Some(num_ch) = rest.chars().next() {
-                                if let Some(n) = num_ch.to_digit(10) {
-                                    self.current_step_num = n as usize;
-                                    self.sub_progress = 0.0;
-                                }
-                            }
-                        }
-                        if let Some(pct) = extract_pct_from_progress(&text) {
-                            self.sub_progress = pct;
-                        }
-                        self.current_status = text.clone();
-                        if !text.starts_with("Downloading ") {
-                            self.status_log.push(text);
-                        }
-                    }
-                    BuildMsg::Completed(path) => {
-                        self.current_step_num = 8;
-                        self.sub_progress = 1.0;
-                        if let Some(started) = self.build_started_at {
-                            self.build_duration_secs = started.elapsed().as_secs();
-                        }
-                        self.finished_image = Some(path);
-                        self.step = Step::Done;
-                    }
-                    BuildMsg::Failed(err) => {
-                        if let Some(started) = self.build_started_at {
-                            self.build_duration_secs = started.elapsed().as_secs();
-                        }
-                        self.step = Step::Error(err);
-                    }
-                }
-            }
-            ctx.request_repaint();
-        }
-
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(13, 16, 24);
-        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(22, 27, 40);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(33, 41, 60);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(46, 57, 82);
-        visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
-        ctx.set_visuals(visuals);
-
-        let copied_active = self
-            .copied_feedback_until
-            .map(|t| Instant::now() < t)
-            .unwrap_or(false);
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(12.0);
-
-                // Header + Feature Badges
-                ui.label(
-                    RichText::new("gbOS86 Windows Image Builder")
-                        .font(FontId::proportional(23.0))
-                        .strong()
-                        .color(Color32::WHITE),
-                );
-                ui.add_space(3.0);
-                ui.label(
-                    RichText::new(
-                        "Native local builder for bootable Googlebook OS (Android 17 x86_64) USB images",
-                    )
-                    .font(FontId::proportional(12.0))
-                    .color(Color32::from_rgb(148, 163, 184)),
-                );
-                ui.add_space(8.0);
-
-                ui.horizontal(|ui| {
-                    ui.add_space(132.0);
-                    pill_badge(
-                        ui,
-                        "TARGET: LAPIS (x86_64)",
-                        Color32::from_rgb(30, 58, 138),
-                        Color32::from_rgb(191, 219, 254),
-                    );
-                    pill_badge(
-                        ui,
-                        "HOUDINI 17.0 GAME FIX",
-                        Color32::from_rgb(6, 78, 59),
-                        Color32::from_rgb(167, 243, 208),
-                    );
-                    pill_badge(
-                        ui,
-                        "KERNELSU BUILT-IN",
-                        Color32::from_rgb(76, 29, 149),
-                        Color32::from_rgb(221, 214, 254),
-                    );
-                });
-
-                ui.add_space(12.0);
-
-                // Main Card
-                let card_width = if self.step == Step::Building {
-                    740.0
-                } else {
-                    620.0
-                };
-
-                egui::Frame::none()
-                    .fill(Color32::from_rgb(21, 26, 38))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 51, 70)))
-                    .rounding(Rounding::same(14.0))
-                    .inner_margin(Vec2::new(20.0, 18.0))
-                    .show(ui, |ui| {
-                        ui.set_max_width(card_width);
-
-                        match &self.step {
-                            Step::Confirm => {
-                                let cache_dir = self.output_dir.join("gbos86-cache");
-                                let has_recovery =
-                                    cache_dir.join("dl").join("recovery.zip").exists();
-                                let has_super = cache_dir.join("super.img").exists();
-                                let free_gb = free_space_gb(&self.output_dir);
-
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("BUILD PIPELINE OVERVIEW")
-                                            .font(FontId::proportional(11.0))
-                                            .strong()
-                                            .color(Color32::from_rgb(96, 165, 250)),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if has_super {
-                                                pill_badge(
-                                                    ui,
-                                                    "FAST REBUILD (CACHE READY)",
-                                                    Color32::from_rgb(6, 78, 59),
-                                                    Color32::from_rgb(167, 243, 208),
-                                                );
-                                            } else if has_recovery {
-                                                pill_badge(
-                                                    ui,
-                                                    "RECOVERY.ZIP CACHED",
-                                                    Color32::from_rgb(30, 58, 138),
-                                                    Color32::from_rgb(191, 219, 254),
-                                                );
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.add_space(8.0);
-
-                                step_card(
-                                    ui,
-                                    "01",
-                                    "Sync Fork & Live Package URLs",
-                                    "Pulls MrGetAccess/gbos-x86_fork (with patched Houdini & hook.sh) + Debian busybox.",
-                                    "~15 MB",
-                                    Color32::from_rgb(147, 197, 253),
-                                );
-                                ui.add_space(6.0);
-                                step_card(
-                                    ui,
-                                    "02",
-                                    "Download & Verify Google Recovery + Payloads",
-                                    "Fetches official Google lapis recovery.zip, kernel modules, firmware & KernelSU.",
-                                    if has_recovery { "CACHED" } else { "~7.8 GB" },
-                                    if has_recovery {
-                                        Color32::from_rgb(52, 211, 153)
-                                    } else {
-                                        Color32::from_rgb(251, 191, 36)
-                                    },
-                                );
-                                ui.add_space(6.0);
-                                step_card(
-                                    ui,
-                                    "03",
-                                    "Stream & Pack Android Dynamic Partitions",
-                                    "Streams 6 logical partitions directly into liblp v10.0 super.img without unpacking.",
-                                    if has_super { "CACHED" } else { "~3.8 GB" },
-                                    if has_super {
-                                        Color32::from_rgb(52, 211, 153)
-                                    } else {
-                                        Color32::from_rgb(147, 197, 253)
-                                    },
-                                );
-                                ui.add_space(6.0);
-                                step_card(
-                                    ui,
-                                    "04",
-                                    "Assemble Bootable GPT + FAT32 Disk Image",
-                                    "Creates EFI & GBOS partitions ready to flash with Rufus or balenaEtcher.",
-                                    "~6.3 GB",
-                                    Color32::from_rgb(147, 197, 253),
-                                );
-
-                                ui.add_space(14.0);
-                                ui.separator();
-                                ui.add_space(10.0);
-
-                                // Output Directory + Free Disk Space Indicator
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Output & Cache Folder")
-                                            .font(FontId::proportional(12.5))
-                                            .strong()
-                                            .color(Color32::from_rgb(203, 213, 225)),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if let Some(gb) = free_gb {
-                                                let enough = gb >= 16.0;
-                                                let col = if enough {
-                                                    Color32::from_rgb(52, 211, 153)
-                                                } else {
-                                                    Color32::from_rgb(251, 191, 36)
-                                                };
-                                                let label = if enough {
-                                                    format!("{:.1} GB free on drive", gb)
-                                                } else {
-                                                    format!(
-                                                        "Only {:.1} GB free (16 GB recommended)",
-                                                        gb
-                                                    )
-                                                };
-                                                ui.label(
-                                                    RichText::new(label)
-                                                        .font(FontId::proportional(11.5))
-                                                        .color(col),
-                                                );
-                                            }
-                                        },
-                                    );
-                                });
-
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    let avail = ui.available_width();
-                                    let box_w = (avail - 96.0).max(200.0);
-                                    egui::Frame::none()
-                                        .fill(Color32::from_rgb(13, 16, 24))
-                                        .stroke(Stroke::new(
-                                            1.0_f32,
-                                            Color32::from_rgb(51, 65, 85),
-                                        ))
-                                        .rounding(Rounding::same(8.0))
-                                        .inner_margin(Vec2::new(10.0, 7.0))
-                                        .show(ui, |ui| {
-                                            ui.set_width(box_w);
-                                            ui.label(
-                                                RichText::new(
-                                                    self.output_dir.display().to_string(),
-                                                )
-                                                .monospace()
-                                                .size(12.0)
-                                                .color(Color32::from_rgb(226, 232, 240)),
-                                            );
-                                        });
-                                    if ui
-                                        .add_sized(
-                                            [86.0, 30.0],
-                                            egui::Button::new("Browse...")
-                                                .rounding(Rounding::same(8.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                            self.output_dir = folder;
-                                        }
-                                    }
-                                });
-
-                                ui.add_space(14.0);
-                                ui.vertical_centered(|ui| {
-                                    let start_btn = egui::Button::new(
-                                        RichText::new("Confirm & Start Build")
-                                            .font(FontId::proportional(14.5))
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .fill(Color32::from_rgb(37, 99, 235))
-                                    .rounding(Rounding::same(8.0));
-
-                                    if ui.add_sized([260.0, 40.0], start_btn).clicked() {
-                                        self.start_build();
-                                    }
-                                });
-                            }
-
-                            Step::Building => {
-                                let elapsed = self
-                                    .build_started_at
-                                    .map(|t| t.elapsed().as_secs())
-                                    .unwrap_or(0);
-
-                                // Reset to left-to-right top-down layout so nothing centers unexpectedly
-                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                                    // Top Status + Overall Progress Bar
-                                    ui.horizontal(|ui| {
-                                        ui.spinner();
-                                        ui.label(
-                                            RichText::new(&self.current_status)
-                                                .font(FontId::proportional(13.0))
-                                                .strong()
-                                                .color(Color32::WHITE),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "Elapsed: {}",
-                                                        format_duration(elapsed)
-                                                    ))
-                                                    .monospace()
-                                                    .size(11.5)
-                                                    .color(Color32::from_rgb(148, 163, 184)),
-                                                );
-                                            },
-                                        );
-                                    });
-                                    ui.add_space(8.0);
-
-                                    let base =
-                                        (self.current_step_num.saturating_sub(1) as f32) / 7.0;
-                                    let overall =
-                                        (base + (self.sub_progress / 7.0)).clamp(0.03, 0.99);
-                                    ui.add(
-                                        egui::ProgressBar::new(overall)
-                                            .desired_width(ui.available_width())
-                                            .show_percentage()
-                                            .animate(true),
-                                    );
-
-                                    ui.add_space(14.0);
-
-                                    // Split Columns: Left = Stage Checklist, Right = Left-Indented Live Log
-                                    ui.horizontal_top(|ui| {
-                                        // LEFT COLUMN: Stage list (green when done, blue when active, no numbers)
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(220.0, 365.0),
-                                            egui::Layout::top_down(egui::Align::Min),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new("BUILD STAGES")
-                                                        .font(FontId::proportional(10.5))
-                                                        .strong()
-                                                        .color(Color32::from_rgb(148, 163, 184)),
-                                                );
-                                                ui.add_space(6.0);
-                                                draw_stage_list(ui, self.current_step_num.max(1));
-                                            },
-                                        );
-
-                                        ui.add_space(12.0);
-
-                                        // RIGHT COLUMN: Live Build Log (strictly left-aligned & indented)
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(ui.available_width(), 365.0),
-                                            egui::Layout::top_down(egui::Align::Min),
-                                            |ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        RichText::new("LIVE BUILD LOG")
-                                                            .font(FontId::proportional(10.5))
-                                                            .strong()
-                                                            .color(Color32::from_rgb(
-                                                                148, 163, 184,
-                                                            )),
-                                                    );
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(
-                                                            egui::Align::Center,
-                                                        ),
-                                                        |ui| {
-                                                            let copy_lbl = if copied_active {
-                                                                "Copied"
-                                                            } else {
-                                                                "Copy Log"
-                                                            };
-                                                            if ui
-                                                                .add(
-                                                                    egui::Button::new(
-                                                                        RichText::new(copy_lbl)
-                                                                            .size(11.0),
-                                                                    )
-                                                                    .rounding(Rounding::same(5.0)),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                ctx.copy_text(
-                                                                    self.status_log.join("\n"),
-                                                                );
-                                                                self.copied_feedback_until = Some(
-                                                                    Instant::now()
-                                                                        + std::time::Duration::from_secs(2),
-                                                                );
-                                                            }
-                                                        },
-                                                    );
-                                                });
-                                                ui.add_space(6.0);
-
-                                                egui::Frame::none()
-                                                    .fill(Color32::from_rgb(11, 14, 21))
-                                                    .stroke(Stroke::new(
-                                                        1.0_f32,
-                                                        Color32::from_rgb(38, 46, 62),
-                                                    ))
-                                                    .rounding(Rounding::same(8.0))
-                                                    .inner_margin(Vec2::new(14.0, 10.0))
-                                                    .show(ui, |ui| {
-                                                        ui.set_min_height(332.0);
-                                                        egui::ScrollArea::vertical()
-                                                            .max_height(332.0)
-                                                            .stick_to_bottom(true)
-                                                            .show(ui, |ui| {
-                                                                ui.with_layout(
-                                                                    egui::Layout::top_down(
-                                                                        egui::Align::Min,
-                                                                    ),
-                                                                    |ui| {
-                                                                        ui.set_width(
-                                                                            ui.available_width(),
-                                                                        );
-                                                                        for line in
-                                                                            &self.status_log
-                                                                        {
-                                                                            let is_step = line
-                                                                                .starts_with(
-                                                                                    "[Step ",
-                                                                                );
-                                                                            let line_color =
-                                                                                if is_step {
-                                                                                    Color32::from_rgb(
-                                                                                        147, 197,
-                                                                                        253,
-                                                                                    )
-                                                                                } else if line
-                                                                                    .starts_with(
-                                                                                        "[Wi-Fi]",
-                                                                                    )
-                                                                                {
-                                                                                    Color32::from_rgb(
-                                                                                        110, 231,
-                                                                                        183,
-                                                                                    )
-                                                                                } else {
-                                                                                    Color32::from_rgb(
-                                                                                        180, 195,
-                                                                                        215,
-                                                                                    )
-                                                                                };
-                                                                            let formatted =
-                                                                                if is_step {
-                                                                                    format!(
-                                                                                        "> {}",
-                                                                                        line
-                                                                                    )
-                                                                                } else {
-                                                                                    format!(
-                                                                                        "    {}",
-                                                                                        line
-                                                                                    )
-                                                                                };
-                                                                            ui.label(
-                                                                                RichText::new(
-                                                                                    formatted,
-                                                                                )
-                                                                                .monospace()
-                                                                                .size(11.5)
-                                                                                .color(line_color),
-                                                                            );
-                                                                        }
-                                                                    },
-                                                                );
-                                                            });
-                                                    });
-                                            },
-                                        );
-                                    });
-                                });
-                            }
-
-                            Step::Done => {
-                                ui.vertical_centered(|ui| {
-                                    pill_badge(
-                                        ui,
-                                        &format!(
-                                            "COMPLETED IN {}",
-                                            format_duration(self.build_duration_secs)
-                                        ),
-                                        Color32::from_rgb(6, 78, 59),
-                                        Color32::from_rgb(167, 243, 208),
-                                    );
-                                    ui.add_space(8.0);
-                                    ui.label(
-                                        RichText::new("gbOS86 Image Ready to Flash")
-                                            .font(FontId::proportional(19.0))
-                                            .strong()
-                                            .color(Color32::from_rgb(52, 211, 153)),
-                                    );
-                                    ui.add_space(10.0);
-
-                                    if let Some(img) = &self.finished_image {
-                                        let size_gb = fs::metadata(img)
-                                            .map(|m| m.len() as f64 / 1_073_741_824.0)
-                                            .unwrap_or(0.0);
-                                        egui::Frame::none()
-                                            .fill(Color32::from_rgb(13, 16, 24))
-                                            .stroke(Stroke::new(
-                                                1.0_f32,
-                                                Color32::from_rgb(45, 55, 72),
-                                            ))
-                                            .rounding(Rounding::same(8.0))
-                                            .inner_margin(Vec2::new(14.0, 10.0))
-                                            .show(ui, |ui| {
-                                                ui.label(
-                                                    RichText::new(img.display().to_string())
-                                                        .monospace()
-                                                        .size(12.0)
-                                                        .color(Color32::WHITE),
-                                                );
-                                                if size_gb > 0.0 {
-                                                    ui.add_space(2.0);
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "Image size: {:.2} GB (GPT + EFI + GBOS FAT32)",
-                                                            size_gb
-                                                        ))
-                                                        .size(11.5)
-                                                        .color(Color32::from_rgb(148, 163, 184)),
-                                                    );
-                                                }
-                                            });
-
-                                        ui.add_space(10.0);
-                                        ui.horizontal(|ui| {
-                                            ui.add_space(125.0);
-                                            let open_btn = egui::Button::new(
-                                                RichText::new("Open Output Folder")
-                                                    .strong()
-                                                    .color(Color32::WHITE),
-                                            )
-                                            .fill(Color32::from_rgb(37, 99, 235))
-                                            .rounding(Rounding::same(7.0));
-                                            if ui.add_sized([175.0, 32.0], open_btn).clicked() {
-                                                open_in_explorer(img);
-                                            }
-
-                                            let copy_lbl = if copied_active {
-                                                "Path Copied"
-                                            } else {
-                                                "Copy Path"
-                                            };
-                                            let copy_btn = egui::Button::new(copy_lbl)
-                                                .rounding(Rounding::same(7.0));
-                                            if ui.add_sized([130.0, 32.0], copy_btn).clicked() {
-                                                ctx.copy_text(img.display().to_string());
-                                                self.copied_feedback_until = Some(
-                                                    Instant::now()
-                                                        + std::time::Duration::from_secs(2),
-                                                );
-                                            }
-                                        });
-                                    }
-
-                                    ui.add_space(14.0);
-                                    ui.separator();
-                                    ui.add_space(10.0);
-
-                                    ui.label(
-                                        RichText::new("NEXT STEPS TO FLASH & BOOT")
-                                            .font(FontId::proportional(11.0))
-                                            .strong()
-                                            .color(Color32::from_rgb(96, 165, 250)),
-                                    );
-                                    ui.add_space(6.0);
-                                    ui.label("1. Open Rufus or balenaEtcher on Windows and select the .img file.");
-                                    ui.label("2. Flash it to an 8 GB+ USB drive, then reboot and press F12.");
-                                    ui.label("3. Boot from USB to run Live or install/update on your SSD.");
-
-                                    ui.add_space(14.0);
-                                    let again_btn = egui::Button::new("Build Another Image")
-                                        .rounding(Rounding::same(7.0));
-                                    if ui.add_sized([180.0, 32.0], again_btn).clicked() {
-                                        self.step = Step::Confirm;
-                                    }
-                                });
-                            }
-
-                            Step::Error(err) => {
-                                let err_msg = err.clone();
-                                ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        RichText::new("BUILD FAILED")
-                                            .font(FontId::proportional(18.0))
-                                            .strong()
-                                            .color(Color32::from_rgb(248, 113, 113)),
-                                    );
-                                    ui.add_space(10.0);
-                                    egui::Frame::none()
-                                        .fill(Color32::from_rgb(35, 18, 22))
-                                        .stroke(Stroke::new(
-                                            1.0_f32,
-                                            Color32::from_rgb(127, 29, 29),
-                                        ))
-                                        .rounding(Rounding::same(8.0))
-                                        .inner_margin(Vec2::new(14.0, 10.0))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(&err_msg)
-                                                    .monospace()
-                                                    .size(12.0)
-                                                    .color(Color32::from_rgb(254, 202, 202)),
-                                            );
-                                        });
-                                    ui.add_space(14.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(145.0);
-                                        let retry_btn = egui::Button::new(
-                                            RichText::new("Retry Build")
-                                                .strong()
-                                                .color(Color32::WHITE),
-                                        )
-                                        .fill(Color32::from_rgb(37, 99, 235))
-                                        .rounding(Rounding::same(8.0));
-                                        if ui.add_sized([140.0, 36.0], retry_btn).clicked() {
-                                            self.start_build();
-                                        }
-
-                                        let copy_lbl = if copied_active {
-                                            "Copied"
-                                        } else {
-                                            "Copy Error"
-                                        };
-                                        let copy_btn = egui::Button::new(copy_lbl)
-                                            .rounding(Rounding::same(8.0));
-                                        if ui.add_sized([115.0, 36.0], copy_btn).clicked() {
-                                            ctx.copy_text(err_msg);
-                                            self.copied_feedback_until = Some(
-                                                Instant::now() + std::time::Duration::from_secs(2),
-                                            );
-                                        }
-                                    });
-                                });
-                            }
-                        }
-                    });
-            });
-        });
-    }
-}
-
 fn main() -> eframe::Result<()> {
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([800.0, 620.0])
-        .with_min_inner_size([760.0, 580.0]);
-
-    if let Some(icon) = load_app_icon() {
-        viewport = viewport.with_icon(icon);
-    }
-
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
-    eframe::run_native(
-        "gbOS86 Windows Builder",
-        options,
-        Box::new(|_cc| Ok(Box::new(WinBuilderApp::default()))),
-    )
+    ui::run_app()
 }
