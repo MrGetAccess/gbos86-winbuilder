@@ -1,6 +1,6 @@
 # gbos86-winbuilder
 
-An experimental, **automatic** Windows GUI builder written in Rust (`egui`) that fetches required components, extracts recovery partitions, and assembles bootable **gbOS86** `.img` disk images natively on Windows — **no Linux, WSL, or Docker needed**.
+An **automatic** Windows GUI builder written in Rust (`egui`) that fetches required components, extracts recovery partitions, and assembles bootable **gbOS86** `.img` disk images natively on Windows — **no Linux, WSL, or Docker needed**.
 
 ---
 
@@ -75,7 +75,7 @@ The following ARM64 games were tested on **gbOS86** (Intel Core i3-1005G1, Intel
 
 ---
 
-<img width="400" alt="image" src="https://github.com/user-attachments/assets/319470df-273b-488c-9a15-128071b1dc90" />       <img width="400" alt="image" src="https://github.com/user-attachments/assets/f2f9852a-b6f8-4d0b-b08e-edfd5b061855" />
+<img width="400" height="400" alt="image" src="https://github.com/user-attachments/assets/5d0edaa9-2cdf-4ccb-90d6-fc107553eb55" />
 
 
 ## Build from Source
