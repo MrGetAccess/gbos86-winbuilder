@@ -66,12 +66,17 @@ The following ARM64 games were tested on **gbOS86** (Intel Core i3-1005G1, Intel
 ---
 
 ## Quick Start (Download & Run)
-1. Go to the **[Releases](../../releases)** page and download the latest **`gbos86-winbuilder.exe`**.
-2. Place `gbos86-winbuilder.exe` inside a dedicated folder on a drive with at least **15–20 GB of free space** (e.g., `D:\gbos86-builder\`).
-3. Double-click **`gbos86-winbuilder.exe`** to launch the GUI builder.
-4. Start the automatic build and wait for the tool to download assets, extract partitions, and generate the final `.img` file.
-5. Flash the generated `.img` file to a USB drive using **[Rufus](https://rufus.ie/)** or **[balenaEtcher](https://etcher.balena.io/)**.
-6. Reboot your target PC, disable **Secure Boot** in UEFI/BIOS settings, and boot from the USB drive.
+1. Go to the **[Releases](../../releases)** page and download the latest **`gbos86-winbuilder`** release archive (containing `gbos86-winbuilder.exe` and the `overlay/` folder).
+2. Extract the archive into a dedicated folder on a drive with at least **15–20 GB of free space** (e.g., `D:\gbos86-builder\`), keeping `gbos86-winbuilder.exe` and the `overlay/` folder together in the same directory:
+   ```text
+   gbos86-builder/
+   ├── gbos86-winbuilder.exe
+   └── overlay/
+       ├── hook.sh
+       ├── patched/
+       │   └── libhoudini.so
+       └── firmware/
+           └── iwlwifi-Qu-c0-jf-b0-77.ucode
 
 ---
 
