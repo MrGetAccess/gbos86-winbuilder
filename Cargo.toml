@@ -1,6 +1,6 @@
 [package]
 name = "gbos86-winbuilder"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Windows native builder for gbOS86 standard USB installer images"
 build = "build.rs"
@@ -26,4 +26,5 @@ xz2 = "0.1"
 zstd = "0.13"
 
 [build-dependencies]
-winresource = "0.1"
+winres = "0.1"
+png = "0.17"
