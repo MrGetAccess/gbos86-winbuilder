@@ -354,11 +354,22 @@ pub fn check_overlay_status() -> (bool, String) {
     let has_hook = overlay.join("hook.sh").is_file();
     let has_ucode = overlay.join(&ucode_rel).is_file();
 
+    let surface_dir = overlay.join("surface");
+    let has_surface_bins = surface_dir.join("iptsd").is_file()
+        && surface_dir.join("iptsd-check-device").is_file();
+
     if has_houdini && has_hook && has_ucode {
-        (
-            true,
-            "Overlay Ready: libhoudini.so + hook.sh + firmware/iwlwifi ucode".into(),
-        )
+        if has_surface_bins {
+            (
+                true,
+                "Overlay Ready: libhoudini.so + hook.sh + iwlwifi ucode + Surface iptsd".into(),
+            )
+        } else {
+            (
+                true,
+                "Overlay Ready: libhoudini.so + hook.sh + firmware/iwlwifi ucode".into(),
+            )
+        }
     } else {
         let mut missing = Vec::new();
         if !has_houdini {
@@ -407,6 +418,50 @@ fn apply_custom_overlay(usb_stage: &Path, prog_tx: &mpsc::Sender<String>) -> Res
         "Applied custom overlay: patched/libhoudini.so, hook.sh & firmware/iwlwifi-Qu-c0-jf-b0-77.ucode"
             .into(),
     );
+
+    // Optional Surface Pro 7 touchscreen support (iptsd binaries + 045E:099F ID patch)
+    let src_surface = overlay.join("surface");
+    let dst_surface = usb_stage.join("surface");
+    if src_surface.is_dir() {
+        fs::create_dir_all(&dst_surface)?;
+        let mut copied_bins = Vec::new();
+        for bin in ["iptsd", "iptsd-check-device"] {
+            let src_bin = src_surface.join(bin);
+            if src_bin.is_file() {
+                fs::copy(&src_bin, dst_surface.join(bin))?;
+                copied_bins.push(bin);
+            }
+        }
+        if !copied_bins.is_empty() {
+            let _ = prog_tx.send(format!(
+                "Applied Surface overlay: {}",
+                copied_bins.join(", ")
+            ));
+        }
+    }
+
+    // Ensure Surface Pro 7 touchscreen ID (045E:099F) is listed in iptsd-run.sh
+    let iptsd_script = dst_surface.join("iptsd-run.sh");
+    if iptsd_script.is_file() {
+        let mut text = fs::read_to_string(&iptsd_script)?.replace("\r\n", "\n");
+        if !text.contains("045E:099F") && !text.contains("045e:099f") {
+            let updated = text
+                .replace("045E:09AF", "045E:09AF 045E:099F")
+                .replace("045e:09af", "045e:09af 045e:099f");
+            if updated != text {
+                text = updated;
+                fs::write(&iptsd_script, text)?;
+                let _ = prog_tx.send(
+                    "Patched iptsd-run.sh with Surface Pro 7 touchscreen ID (045E:099F)".into(),
+                );
+            } else {
+                let _ = prog_tx.send(
+                    "Note: Could not auto-patch 045E:099F into iptsd-run.sh (anchor ID 045E:09AF not found)".into(),
+                );
+            }
+        }
+    }
+
     Ok(())
 }
 
